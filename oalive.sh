@@ -2,7 +2,8 @@
 # by spiritlhl
 # from https://github.com/LemodePasta/Oracle-server-keep-alive-script
 
-ver="2023.09.24.08.37"
+ver="2026.12.02.14.32"
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd /root >/dev/null 2>&1
 _red() { echo -e "\033[31m\033[01m$@\033[0m"; }
 _green() { echo -e "\033[32m\033[01m$@\033[0m"; }
@@ -136,73 +137,51 @@ memory() {
   _green "The memory limit script has been installed at /usr/local/bin/memory-limit.sh"
 }
 
-bandwidth() {
-  curl -L https://raw.githubusercontent.com/LemodePasta/Oracle-server-keep-alive-script/main/bandwidth_occupier.sh -o bandwidth_occupier.sh && chmod +x bandwidth_occupier.sh
-  mv bandwidth_occupier.sh /usr/local/bin/bandwidth_occupier.sh
-  chmod +x /usr/local/bin/bandwidth_occupier.sh
-  curl -L https://raw.githubusercontent.com/LemodePasta/Oracle-server-keep-alive-script/main/bandwidth_occupier.timer -o bandwidth_occupier.timer && chmod +x bandwidth_occupier.timer
-  mv bandwidth_occupier.timer /etc/systemd/system/bandwidth_occupier.timer
-  curl -L https://raw.githubusercontent.com/LemodePasta/Oracle-server-keep-alive-script/main/bandwidth_occupier.service -o bandwidth_occupier.service && chmod +x bandwidth_occupier.service
-  mv bandwidth_occupier.service /etc/systemd/system/bandwidth_occupier.service
-  reading "需要自定义带宽占用的设置吗? (y/[n]) " answer
-  if [ "$answer" == "y" ]; then
-    sed -i '41,52s/^/# /' /usr/local/bin/bandwidth_occupier.sh
-    reading "输入你需要的带宽大小(以mbps为单位，例如10mbps输入10): " rate_mbps
-    rate=$((rate_mbps * 125000))
-    reading "输入你需要请求的平均时长(以分钟为单位，例如10，自动±3分钟波动): " timeout
-    sed -i '52a\    base_timeout='$timeout'\n    fluct=$(( (RANDOM % 7) - 3 ))\n    actual_timeout=$((base_timeout + fluct))\n    [ $actual_timeout -lt 1 ] && actual_timeout=1\n    base_rate='$rate'\n    rate_fluct=$(( (RANDOM % 101) + 50 ))\n    actual_rate=$(( base_rate * rate_fluct / 100 ))\n    timeout ${actual_timeout}m wget $selected_url --limit-rate=${actual_rate} -O /dev/null' /usr/local/bin/bandwidth_occupier.sh
-    reading "输入你需要间隔的平均时长(以分钟为单位，例如45，自动±10分钟波动): " interval
-    base_interval=$((interval > 10 ? interval - 10 : interval))
-    sed -i "s/^OnUnitActiveSec.*/OnUnitActiveSec=${base_interval}m/" /etc/systemd/system/bandwidth_occupier.timer
-    sed -i "/^OnUnitActiveSec/a RandomizedDelaySec=20m" /etc/systemd/system/bandwidth_occupier.timer
-  else
-    _green "\n使用默认配置，45分钟间隔，请求6分钟，请求速率为最大速度的30%"
-    if ! command -v speedtest-cli >/dev/null 2>&1; then
-      echo "speedtest-cli not found, installing..."
-      _yellow "Installing speedtest-cli"
-      rm -rf /etc/apt/sources.list.d/speedtest.list >/dev/null 2>&1
-      ${PACKAGE_REMOVE[int]} speedtest >/dev/null 2>&1
-      ${PACKAGE_REMOVE[int]} speedtest-cli >/dev/null 2>&1
-      checkupdate
-      ${PACKAGE_INSTALL[int]} speedtest-cli
+read_positive_integer() {
+  local value
+  while true; do
+    reading "$1 [$2]: " value || return 1
+    value=${value:-$2}
+    if [[ $value =~ ^[1-9][0-9]{0,8}$ ]]; then
+      printf -v "$3" '%s' "$value"
+      return 0
     fi
-    if ! command -v speedtest-cli >/dev/null 2>&1; then
-      ARCH=$(uname -m)
-      if [[ "$ARCH" == "armv7l" || "$ARCH" == "armv8" || "$ARCH" == "armv8l" || "$ARCH" == "aarch64" ]]; then
-        FILE_URL="${cdn_success_url}https://github.com/showwin/speedtest-go/releases/download/v1.5.2/speedtest-go_1.5.2_Linux_arm64.tar.gz"
-      elif [[ $ARCH == "i386" ]]; then
-        FILE_URL="${cdn_success_url}https://github.com/showwin/speedtest-go/releases/download/v1.5.2/speedtest-go_1.5.2_Linux_i386.tar.gz"
-      elif [[ $ARCH == "x86_64" ]]; then
-        FILE_URL="${cdn_success_url}https://github.com/showwin/speedtest-go/releases/download/v1.5.2/speedtest-go_1.5.2_Linux_x86_64.tar.gz"
-      else
-        _red "不支持该架构：$ARCH"
-        exit 1
-      fi
-      wget -q -O speedtest-go_1.5.2_Linux.tar.gz $FILE_URL
-      if ! command -v tar >/dev/null 2>&1; then
-        yum install -y tar
-      fi
-      chmod 777 speedtest-go_1.5.2_Linux.tar.gz
-      tar -xvf speedtest-go_1.5.2_Linux.tar.gz
-      chmod 777 speedtest-go
-      mv speedtest-go /usr/local/bin/
-      rm -rf README.md* LICENSE* >/dev/null 2>&1
-      rm -rf speedtest-go_1.5.2_Linux.tar.gz* >/dev/null 2>&1
-    fi
+    _red "请输入正整数，或回车使用默认值 $2"
+  done
+}
+
+bandwidth() (
+  set -e
+  local rate_mbps=10 duration=10 interval=45 jitter file stage
+  reading "自定义 wget 带宽、时长和间隔？默认 10 Mbps、10 分钟、45 分钟 (y/[n]): " answer
+  if [[ $answer == [yY] ]]; then
+    read_positive_integer "基准带宽 (Mbps)" 10 rate_mbps
+    read_positive_integer "平均下载时长 (分钟)" 10 duration
+    read_positive_integer "平均触发间隔 (分钟)" 45 interval
   fi
+  stage=$(mktemp -d)
+  trap 'rm -rf -- "$stage"' EXIT
+  for file in bandwidth_occupier.{sh,timer,service}; do
+    if [[ -f $script_dir/$file ]]; then
+      cp -- "$script_dir/$file" "$stage/$file"
+    else
+      curl -fsSL "https://raw.githubusercontent.com/LemodePasta/Oracle-server-keep-alive-script/main/$file" -o "$stage/$file"
+    fi
+  done
+  grep -q '^rate_mbps=' "$stage/bandwidth_occupier.sh" && grep -q '^duration=' "$stage/bandwidth_occupier.sh" || {
+    _red "带宽脚本版本不匹配，请使用同一版本的安装器和模板"
+    exit 1
+  }
+  sed -i -e "s/^rate_mbps=.*/rate_mbps=$rate_mbps/" -e "s/^duration=.*/duration=$duration/" "$stage/bandwidth_occupier.sh"
+  jitter=$((interval > 10 ? 10 : interval - 1))
+  sed -i -e "s/^OnUnitActiveSec=.*/OnUnitActiveSec=$((interval - jitter))min/"     -e "s/^RandomizedDelaySec=.*/RandomizedDelaySec=$((2 * jitter))min/" "$stage/bandwidth_occupier.timer"
+  install -m 755 "$stage/bandwidth_occupier.sh" /usr/local/bin/bandwidth_occupier.sh
+  install -m 644 "$stage/bandwidth_occupier.service" "$stage/bandwidth_occupier.timer" /etc/systemd/system/
   systemctl daemon-reload
   systemctl enable bandwidth_occupier.timer
-  if systemctl start bandwidth_occupier.timer; then
-    _green "带宽限制安装成功 脚本路径: /usr/local/bin/bandwidth_occupier.sh"
-  else
-    restorecon /etc/systemd/system/bandwidth_occupier.timer
-    restorecon /etc/systemd/system/bandwidth_occupier.service
-    systemctl enable bandwidth_occupier.timer
-    systemctl start bandwidth_occupier.timer
-    _green "带宽限制安装成功 脚本路径: /usr/local/bin/bandwidth_occupier.sh"
-  fi
-  _green "The bandwidth limit script has been installed at /usr/local/bin/bandwidth_occupier.sh"
-}
+  systemctl restart bandwidth_occupier.timer
+  _green "wget 已配置：基准带宽 $rate_mbps Mbps，时长 $duration 分钟，平均间隔 $interval 分钟"
+)
 
 cdn_urls=("https://cdn0.spiritlhl.top/" "http://cdn3.spiritlhl.net/" "http://cdn1.spiritlhl.net/" "https://ghproxy.com/" "http://cdn2.spiritlhl.net/")
 
@@ -373,24 +352,20 @@ check_service_status() {
 check_services_status() {
   check_service_status "cpu-limit.service"
   check_service_status "memory-limit.service"
-  if [ -e "/usr/local/bin/bandwidth_occupier.sh" ]; then
-    if grep -qE '^\s*#' <(sed -n '32,38p' /usr/local/bin/bandwidth_occupier.sh); then
-      line=$(sed -n '39p' /usr/local/bin/bandwidth_occupier.sh)
-      timeout=$(echo "$line" | awk '{print $2}' | awk -F 'm' '{print $1}')
-      limit_rate=$(echo "$line" | awk -F '--limit-rate=' '{print $2}' | awk '{print $1}')
-      limit_rate_mbps=$(echo "scale=2; $limit_rate/1000000" | bc)
-      on_unit_active_sec=$(grep -oP '^OnUnitActiveSec *= *\K[^ ]+' /etc/systemd/system/bandwidth_occupier.timer)
-      _blue "带宽占用使用配置：每隔 $on_unit_active_sec 分钟占用 $limit_rate_mbps Mbps 速率下载文件 $timeout 分钟"
+  local worker=/usr/local/bin/bandwidth_occupier.sh unit=/etc/systemd/system/bandwidth_occupier.service
+  if [[ -f $unit ]] && grep -q '^ExecStart=.*speedtest-go' "$unit"; then
+    _blue "带宽占用使用 speedtest-go"
+  elif [[ -f $unit && -f $worker ]]; then
+    local rate duration
+    rate=$(sed -n 's/^rate_mbps=//p' "$worker")
+    duration=$(sed -n 's/^duration=//p' "$worker")
+    if [[ -n $rate && -n $duration ]]; then
+      _blue "wget 基准带宽 $rate Mbps，下载时长基准 $duration 分钟"
     else
-      _blue "带宽占用使用配置：自动检测带宽每隔45分钟占用6分钟以最大带宽的30%速率下载文件"
+      _blue "带宽占用使用旧版 wget 配置"
     fi
-    _blue "bandwidth_occupier.service 已设置"
-  elif [ -e "/etc/speedtest-cli/speedtest-go" ]; then
-    _blue "带宽占用使用配置：使用speedtest-go每45分钟执行10次进行占用，使用机器最大的带宽"
-    _blue "bandwidth_occupier.service 已设置"
-  else
-    _blue "bandwidth_occupier.service 未设置"
   fi
+  check_service_status "bandwidth_occupier.timer"
 }
 
 main() {
@@ -403,18 +378,18 @@ main() {
   echo "3. 一键更新脚本"
   echo "4. 退出程序"
   while true; do
-    reading "你的选择：" option
-    case $option in
+    reading "你的选择 [1 安装]：" option || return 1
+    case ${option:-1} in
     1)
       pre_check
       echo "选择你需要占用CPU时使用的程序:"
       echo "1. 本机DD模拟占用(20%~25%) [推荐]"
       echo "2. BOINC-docker服务(20%)(https://github.com/BOINC/boinc) [不推荐]"
       echo "3. 不限制"
-      reading "你的选择：" cpu_option
-      if [ $cpu_option == 2 ]; then
+      reading "你的选择 [1]：" cpu_option
+      if [ "$cpu_option" == 2 ]; then
         boinc
-      elif [ $cpu_option == 3 ]; then
+      elif [ "$cpu_option" == 3 ]; then
         echo ""
       else
         calculate
@@ -426,12 +401,13 @@ main() {
       reading "需要限制带宽吗? ([y]/n): " bandwidth_confirm
       if [ "$bandwidth_confirm" != "n" ] && [ "$bandwidth_confirm" != "N" ]; then
         echo "(1) 使用speedtest-go消耗带宽(无法实时限制流量，消耗时占满机器带宽，但所有机器都能保证有占用)"
-        echo "(2) 使用wget下载测速文件消耗带宽(可实时限制流量，消耗时按百分比占用带宽，但可能在某些机器上执行失败无法占用)"
+        echo "(2) 使用wget下载测速文件消耗带宽(可实时限制流量，默认基准 10 Mbps，但可能在某些机器上执行失败无法占用)"
         reading "请输入选择的选项(默认回车为选项2): " wget_confirm
-        if [ "$wget_confirm" == "1" ] || [ "$wget_confirm" == 1 ]; then
+        if [[ $wget_confirm == 1 ]]; then
           bandwidth_speedtest_go
         else
           bandwidth
+          return $?
         fi
       fi
       break

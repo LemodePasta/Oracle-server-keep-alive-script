@@ -38,16 +38,11 @@ for url in $(printf '%s\n' "${urls[@]}" | shuf); do
     selected_url="http://speed.cloudflare.com/__down?bytes=1000000000" && break
   fi
 done
-if ! command -v speedtest-cli >/dev/null 2>&1; then
-  bandwidth=$(/usr/local/bin/speedtest-go | awk '/^Download/ {print $2}' | head -2 | tail -1)
-else
-  bandwidth=$(speedtest-cli --simple | awk '/^Download/ {print $2}')
-fi
-rate=$(echo "$bandwidth * 125000 * 0.30" | bc | awk '{printf "%.0f\n", $1}')
-rate_fluct=$(( (RANDOM % 101) + 50 ))
-actual_rate=$(echo "$rate * $rate_fluct / 100" | bc | awk '{printf "%.0f\n", $1}')
-fluct=$(( (RANDOM % 7) - 3 ))
-actual_timeout=$((6 + fluct))
-[ $actual_timeout -lt 1 ] && actual_timeout=1
-timeout ${actual_timeout}m wget $selected_url --limit-rate=$actual_rate -O /dev/null
+rate_mbps=10
+duration=10
+rate_fluct=$((50 + RANDOM % 101))
+actual_rate=$((rate_mbps * 125000 * rate_fluct / 100))
+actual_timeout=$((duration + RANDOM % 7 - 3))
+(( actual_timeout < 1 )) && actual_timeout=1
+timeout "${actual_timeout}m" wget --limit-rate="$actual_rate" -O /dev/null "$selected_url"
 rm "${pid_file}"
